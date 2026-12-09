@@ -217,6 +217,7 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
       const timer = setTimeout(() => {
         finish(Object.assign(new Error("camoufox did not start"), { code: "CAMOUFOX_START" }));
       }, 90000);
+      if (timer.unref) timer.unref();
       const env = {
         ...process.env,
         PYTHONUNBUFFERED: "1",
@@ -239,6 +240,9 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
         const error = new Error(`camoufox exited (${code})`);
         error.code = "CAMOUFOX_EXIT";
         opened = false;
+        spawned.stdin.destroy();
+        spawned.stdout.destroy();
+        spawned.stderr.destroy();
         if (child === spawned) {
           failAll(error);
           child = null;
@@ -342,6 +346,9 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
       current.once("exit", () => {
         clearTimeout(kill);
         clearTimeout(term);
+        current.stdin.destroy();
+        current.stdout.destroy();
+        current.stderr.destroy();
         resolve();
       });
       try {

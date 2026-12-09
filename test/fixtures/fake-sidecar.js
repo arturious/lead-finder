@@ -8,7 +8,7 @@ rl.on("line", (line) => {
   if (msg.cmd === "stop") return;
   if (msg.cmd === "quit") process.exit(0);
   if (String(msg.url || "").includes("/hang")) return;
-  const challenge = String(msg.url || "").includes("challenge");
+  const challenge = process.argv.includes("--always-challenge") || String(msg.url || "").includes("challenge");
   process.stdout.write(`${JSON.stringify({
     id: msg.id,
     status: challenge ? 403 : 200,

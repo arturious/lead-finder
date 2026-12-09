@@ -1,12 +1,12 @@
 const path = require("path");
-const { createBrowser, shouldReuseBrowser } = require("./browser");
+const { createBrowser, shouldReuseBrowser, reloadUntilClear, CHALLENGE_RELOAD_MESSAGE, CHALLENGE_RELOAD_MS } = require("./browser");
 const { createHttpClient, freshHttpState, httpFallbackState } = require("./http");
 const { getSource } = require("./sources");
 const { createPace, paceDelayMs, paceOnSuccess, paceOnLimit, paceOnSoft, paceKind, backoffMinutes } = require("./pacing");
 const { assertProxyReachable } = require("./proxy");
 const { createCamoufoxClient, locateCamoufox, fetchCamoufoxBrowser, normalizeHttpEngine, engineMode, fallbackEngine, camoufoxSlots } = require("./camoufox");
 
-function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand }) {
+function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand, allowWindow = true }) {
   let stopRequested = false;
   let running = false;
   let browser = null;
@@ -245,6 +245,26 @@ function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand
     return challengeTask;
   }
 
+  function clearCamoufox(url, options) {
+    let challenged = true;
+    return reloadUntilClear({
+      looksChallenged: async () => challenged,
+      reload: async () => {
+        const result = await camoufox.fetch(url, options || {});
+        challenged = Boolean(result && result.challenge);
+      },
+      sleep: (ms) => sleep(ms, "challenge"),
+      shouldStop: () => stopRequested,
+      onReload: () => {
+        stats.phase = "challenge";
+        stats.blocked = true;
+        stats.message = CHALLENGE_RELOAD_MESSAGE;
+        emitStatus();
+      },
+      pauseMs: CHALLENGE_RELOAD_MS
+    });
+  }
+
   function switchToWindow(reason) {
     const message = reason === "challenge"
       ? "Быстрые запросы не проходят Cloudflare, продолжаю в окне."
@@ -269,23 +289,28 @@ function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand
   async function fetchPage(url, options) {
     if (httpState.mode === "camoufox") {
       try {
-        const startError = await ensureCamoufox();
-        if (startError) {
-          logLine(`camoufox unavailable: ${startError}; engine=window`);
-          httpState.mode = "window";
-        } else {
-          return await camoufox.fetch(url, options || {});
-        }
-      } catch (error) {
-        const code = error && error.code;
-        if (code === "STOP" || stopRequested) throw error;
-        if (code === "CAMOUFOX_CLOSED" || code === "CAMOUFOX_TIMEOUT") {
-          return { timeout: true, error: error.message || String(error) };
-        }
-        logLine(`camoufox unavailable: ${error && error.message ? error.message : error}; engine=window`);
+      const startError = await ensureCamoufox();
+      if (startError) {
+        if (!allowWindow) return { timeout: true, error: startError };
+        logLine(`camoufox unavailable: ${startError}; engine=window`);
         httpState.mode = "window";
-        camoufoxReady = false;
+      } else {
+        return await camoufox.fetch(url, options || {});
       }
+    } catch (error) {
+      const code = error && error.code;
+      if (code === "STOP" || stopRequested) throw error;
+      if (code === "CAMOUFOX_CLOSED" || code === "CAMOUFOX_TIMEOUT") {
+        return { timeout: true, error: error.message || String(error) };
+      }
+      if (!allowWindow) {
+        camoufoxReady = false;
+        return { timeout: true, error: error && error.message ? error.message : String(error) };
+      }
+      logLine(`camoufox unavailable: ${error && error.message ? error.message : error}; engine=window`);
+      httpState.mode = "window";
+      camoufoxReady = false;
+    }
       if (stopRequested) throw stopError();
       if (!browser || !browser.isOpen()) {
         try { await ensureBrowser(); } catch (error) {
@@ -360,6 +385,22 @@ function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand
           const switched = next.switched;
           httpState = next;
           if (switched) switchToWindow(next.reason);
+        }
+        if (httpState.mode === "camoufox" && !allowWindow) {
+          stats.phase = "challenge";
+          stats.blocked = true;
+          emitStatus();
+          const challenge = clearCamoufox(url, options);
+          challenge.catch(() => {});
+          const clearedWait = await abandonable("clearCamoufox", challenge);
+          if (clearedWait.stopped || stopRequested) break;
+          stats.blocked = false;
+          if (clearedWait.error || !clearedWait.value) {
+            await backoff("Проверка Cloudflare не пройдена");
+          } else {
+            settleUntil = Date.now() + CLEAR_SETTLE_MS;
+          }
+          continue;
         }
         if (!browser || !browser.isOpen()) {
           try {
@@ -601,6 +642,10 @@ function createEngine({ store, profileDir, emit, browserFactory, camoufoxCommand
       httpState.mode = engineMode(chosen);
       httpClient = null;
       settleUntil = 0;
+      if (startError && !allowWindow) {
+        logLine(`camoufox unavailable: ${startError}; engine=none`);
+        throw Object.assign(new Error(startError || "Camoufox недоступен"), { code: "CAMOUFOX" });
+      }
       if (startError) logLine(`camoufox unavailable: ${startError}; engine=window`);
       logLine(`engine ${engineName()}`);
       if (httpState.mode !== "camoufox") await ensureBrowser();

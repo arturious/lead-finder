@@ -1,0 +1,17 @@
+services:
+  lead-finder:
+    build: .
+    platform: linux/arm64
+    ports:
+      - "8080:8080"
+    environment:
+      LF_PASSWORD: ${LF_PASSWORD:?set LF_PASSWORD}
+      LF_DATA: /data
+      PORT: "8080"
+      LF_COOKIE_SECURE: ${LF_COOKIE_SECURE:-0}
+    volumes:
+      - lead-data:/data
+    restart: unless-stopped
+
+volumes:
+  lead-data:

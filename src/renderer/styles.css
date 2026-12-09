@@ -167,6 +167,40 @@ select, #country-input, #proxy-input {
 .update-banner[hidden] { display: none; }
 .update-banner:disabled { cursor: default; opacity: 0.8; }
 
+html[data-mode="web"] #update-banner,
+html[data-mode="web"] #version-status,
+html[data-mode="web"] #check-update { display: none; }
+
+.login-wrap {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.login-card {
+  width: min(360px, 100%);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-card h1 { margin: 0; font-size: 20px; font-weight: 650; }
+.login-card input { width: 100%; }
+.login-card button {
+  height: 44px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--green);
+  color: #f7f3ea;
+  font-weight: 650;
+}
+
 .popover {
   position: absolute;
   z-index: 8;

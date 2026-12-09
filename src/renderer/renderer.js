@@ -341,10 +341,12 @@ window.leadfinder.bootstrap().then((data) => {
   }
   replaceLeads(data.leads || []);
   if (data.minExperience) ui.experience.value = data.minExperience;
-  if (data.proxy) ui.proxyInput.value = data.proxy;
-  $("app-version").textContent = data.version ? `Версия ${data.version}` : "";
+  if (data.web) {
+    if (data.proxySet) ui.proxyInput.placeholder = data.proxyHint || "прокси сохранён на сервере";
+  } else if (data.proxy) ui.proxyInput.value = data.proxy;
+  $("app-version").textContent = data.web || !data.version ? "" : `Версия ${data.version}`;
   setStatus(data.status || {});
-  checkUpdates();
+  if (!data.web) checkUpdates();
 }).catch((error) => {
   ui.statusLine.textContent = error && error.message ? error.message : "Окно не связалось с приложением";
   ui.statusLine.className = "error";
