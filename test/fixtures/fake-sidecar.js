@@ -1,5 +1,11 @@
 const readline = require("readline");
 
+if (process.argv.includes("--never-ready")) {
+  process.stderr.write("launch failed socks5://user:px-secret-99@10.0.0.1:1080\n");
+  setInterval(() => {}, 1000);
+  return;
+}
+
 process.stdout.write(`${JSON.stringify({ ready: true })}\n`);
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {

@@ -81,7 +81,18 @@ function locateCamoufox(root, resourcesPath) {
   return { python, script };
 }
 
-function fetchCamoufoxBrowser(command, args) {
+function redactText(text, proxy) {
+  let out = String(text || "").replace(/([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/gi, "$1");
+  let secret = "";
+  try {
+    secret = new URL(String(proxy || "")).password || "";
+    try { secret = decodeURIComponent(secret); } catch { /* the password is already plain text */ }
+  } catch { secret = ""; }
+  if (secret && secret.length >= 4) out = out.split(secret).join("***");
+  return out;
+}
+
+function fetchCamoufoxBrowser(command, args, onStderr) {
   let child = null;
   let settled = false;
   let timer = null;
@@ -100,7 +111,9 @@ function fetchCamoufoxBrowser(command, args) {
     });
     let err = "";
     child.stderr.on("data", (chunk) => {
-      err = `${err}${chunk.toString("utf8")}`.slice(-4000);
+      const text = chunk.toString("utf8");
+      err = `${err}${text}`.slice(-4000);
+      if (typeof onStderr === "function") onStderr(text);
     });
     timer = setTimeout(() => {
       killTree(child, "SIGKILL");
@@ -140,7 +153,7 @@ function killTree(child, signal) {
   }
 }
 
-function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
+function createCamoufoxClient({ command, args, profileDir, proxy, log, readyTimeoutMs }) {
   let child = null;
   let starting = null;
   let opened = false;
@@ -214,9 +227,10 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
           finish(Object.assign(new Error(msg.error || "camoufox failed to start"), { code: "CAMOUFOX_START" }));
         }
       };
+      const readyTimeout = Number(readyTimeoutMs) > 0 ? Number(readyTimeoutMs) : 180000;
       const timer = setTimeout(() => {
         finish(Object.assign(new Error("camoufox did not start"), { code: "CAMOUFOX_START" }));
-      }, 90000);
+      }, readyTimeout);
       if (timer.unref) timer.unref();
       const env = {
         ...process.env,
@@ -318,6 +332,11 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
     epoch += 1;
     failAll(stoppedError());
     for (const wake of [...epochWaits]) wake();
+    // Stop during launch: the sidecar is blocked before it reads stdin.
+    if (!opened && child) {
+      killTree(child, "SIGKILL");
+      return;
+    }
     try {
       if (child && child.stdin.writable) child.stdin.write(`${JSON.stringify({ cmd: "stop" })}\n`);
     } catch { /* the process is already gone */ }
@@ -341,15 +360,25 @@ function createCamoufoxClient({ command, args, profileDir, proxy, log }) {
     error.code = "CAMOUFOX_CLOSED";
     failAll(error);
     return new Promise((resolve) => {
-      const kill = setTimeout(() => killTree(current, "SIGKILL"), 4000);
-      const term = setTimeout(() => killTree(current, "SIGTERM"), 1500);
-      current.once("exit", () => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(kill);
         clearTimeout(term);
-        current.stdin.destroy();
-        current.stdout.destroy();
-        current.stderr.destroy();
+        clearTimeout(giveUp);
         resolve();
+      };
+      const kill = setTimeout(() => killTree(current, "SIGKILL"), 4000);
+      const term = setTimeout(() => killTree(current, "SIGTERM"), 1500);
+      const giveUp = setTimeout(done, 6000);
+      current.once("exit", () => {
+        try {
+          current.stdin.destroy();
+          current.stdout.destroy();
+          current.stderr.destroy();
+        } catch { /* the pipes are already closed */ }
+        done();
       });
       try {
         if (current.stdin.writable) current.stdin.write(`${JSON.stringify({ cmd: "quit" })}\n`);
@@ -366,6 +395,7 @@ module.exports = {
   fallbackEngine,
   camoufoxSlots,
   CAMOUFOX_MAX_SLOTS,
+  redactText,
   parseSidecarLine,
   toFetchResult,
   locateCamoufox,

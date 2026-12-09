@@ -89,6 +89,10 @@ assert s.FIREFOX_PREFS["general.smoothScroll"] is False
 assert s.FIREFOX_PREFS["image.animation_mode"] == "none"
 assert s.FIREFOX_PREFS["media.autoplay.default"] == 5
 assert s.FIREFOX_PREFS["browser.cache.memory.capacity"] > 0
+assert s.FIREFOX_PREFS["browser.aboutwelcome.enabled"] is False
+clean = s.scrub("socks5://user:px-secret-99@127.0.0.1:1080 refused")
+assert "px-secret-99" not in clean
+assert clean == "socks5://127.0.0.1:1080 refused"
 joined = " ".join(s.FIREFOX_PREFS).lower()
 for banned in ("webgl", "canvas", "useragent", "font"):
     assert banned not in joined, banned

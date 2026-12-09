@@ -132,7 +132,7 @@ function cookieHeader(password, secure) {
   return `lf=${sessionToken(password)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${flag}`;
 }
 
-function createWebServer({ password, dataFile, profileDir, camoufoxCommand, secureCookie = false }) {
+function createWebServer({ password, dataFile, profileDir, camoufoxCommand, secureCookie = false, readyTimeoutMs }) {
   if (!password) throw new Error("LF_PASSWORD is required");
   const store = createStore(dataFile);
   store.data.httpEngine = "camoufox";
@@ -148,7 +148,8 @@ function createWebServer({ password, dataFile, profileDir, camoufoxCommand, secu
     profileDir,
     emit,
     camoufoxCommand,
-    allowWindow: false
+    allowWindow: false,
+    readyTimeoutMs
   });
 
   function requireAuth(req, res) {

@@ -37,6 +37,15 @@ FIREFOX_PREFS = {
     "browser.cache.memory.capacity": 65536,
     "media.autoplay.default": 5,
     "media.autoplay.enabled": False,
+    # A brand-new profile otherwise sits on Firefox's first-run page and the
+    # launch never reports ready. The desktop profile has already passed this.
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.aboutwelcome.enabled": False,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.startup.firstrunSkipsHomepage": True,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "startup.homepage_welcome_url": "",
+    "startup.homepage_welcome_url.additional": "",
 }
 
 PROBE_JS = r"""() => {
@@ -76,8 +85,12 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def scrub(message):
+    return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^@\s/]+@", r"\1", str(message or ""))
+
+
 def fail_ready(message):
-    emit({"ready": False, "error": message})
+    emit({"ready": False, "error": scrub(message)})
     raise SystemExit(1)
 
 
@@ -610,6 +623,36 @@ def note_err(line):
         pass
 
 
+async def launch_context(options):
+    """Open the browser. A stuck geoip lookup or a hung Firefox must not sit forever.
+
+    The proxy's exit IP can take the whole public-ip budget before Firefox even
+    starts. If that lookup fails, launch again with the same proxy and no geoip
+    so the search still runs. A launch that never returns is killed outright:
+    the lookup runs in a worker thread, and SystemExit would wait for it.
+    """
+    try:
+        return await asyncio.wait_for(open_context(options), timeout=150)
+    except asyncio.TimeoutError:
+        note_err("camoufox: launch timed out")
+        emit({"ready": False, "error": "Camoufox не открылся"})
+        os._exit(1)
+    except Exception as error:
+        if not (options.get("geoip") and options.get("proxy")):
+            fail_ready(error)
+        note_err(f"camoufox: geoip lookup failed: {scrub(error)}")
+        rest = dict(options)
+        rest.pop("geoip", None)
+        try:
+            return await asyncio.wait_for(open_context(rest), timeout=150)
+        except asyncio.TimeoutError:
+            note_err("camoufox: launch timed out")
+            emit({"ready": False, "error": "Camoufox не открылся"})
+            os._exit(1)
+        except Exception as second:
+            fail_ready(second)
+
+
 async def serve(options):
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
@@ -622,10 +665,7 @@ async def serve(options):
     import threading
     threading.Thread(target=read_stdin, daemon=True).start()
 
-    try:
-        cm, pool = await open_context(options)
-    except Exception as error:
-        fail_ready(str(error))
+    cm, pool = await launch_context(options)
     state = {
         "cm": cm,
         "pool": pool,
