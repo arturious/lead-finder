@@ -122,6 +122,31 @@ print("1" if s.is_challenge("<html><body>x</body></html>", "", "challenge") else
   assert.equal(py.stdout, "0\n1\n1\n1\n");
 });
 
+test("the localized interactive interstitial is a challenge and the checkbox gets clicked", () => {
+  // Trimmed from the live /contests response: Russian title, hashed classes,
+  // over 80 characters of text, no challenge-form or cf-turnstile markers.
+  const html = `<!DOCTYPE html><html lang="ru-ru" dir="ltr"><head><title>Один момент…</title></head><body><div class="main-wrapper _e1df394b"><div class="main-content"><h1>www.myfxbook.com</h1><h2 class="_06aad300">Выполнение проверки безопасности</h2><p>Этот веб-сайт использует сервис безопасности для защиты от вредоносных ботов. Эта страница отображается, пока веб-сайт проверяет, что вы не бот.</p><div id="challenge-error-text">Enable JavaScript and cookies to continue</div></div></div><script>(function(){window._cf_chl_opt = {cType: 'interactive', cRay: 'a676b87faee01282'};var a = document.createElement('script');a.src = '/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a676b87faee01282';document.getElementsByTagName('head')[0].appendChild(a);}());</script></body></html>`;
+  const py = spawnSync("python3", ["-c", `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import camoufox_server as s
+html = sys.stdin.read()
+assert s.is_challenge(html, "Один момент…") is True
+assert s.is_challenge(html.replace("Один момент…", "")) is True
+assert s.probe_waiting({"title": "Один момент…", "challenge": False, "interstitial": True, "chars": 200}) is True
+assert s.probe_waiting({"title": "Trading Competitions", "challenge": False, "interstitial": False, "chars": 200}) is False
+cleared = "<html><head><title>Contests</title><script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script></head><body>" + "trader " * 20 + "</body></html>"
+assert s.is_challenge(cleared, "Contests") is False
+assert s.turnstile_point({"x": 100, "y": 300, "width": 300, "height": 65}) == (128.0, 332.5)
+assert s.turnstile_point({"x": 0, "y": 0, "width": 0, "height": 0}) is None
+assert s.turnstile_point(None) is None
+assert s.MAX_CLICKS >= 1 and s.CLICK_AFTER_S < s.CHALLENGE_WAIT_S
+print("ok")
+`, path.join(__dirname, "..", "sidecar")], { input: html, encoding: "utf8" });
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(py.stdout.trim(), "ok");
+});
+
 test("stop rejects a hung sidecar request within a second and keeps the process", async () => {
   const client = createCamoufoxClient({
     command: process.execPath,

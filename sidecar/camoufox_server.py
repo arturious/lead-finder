@@ -22,6 +22,11 @@ MAX_PAGES = 2
 CHALLENGE_WAIT_S = 45
 GOTO_TIMEOUT_MS = 45000
 CHALLENGE_POLL_MS = 1000
+# Myfxbook's managed challenge is now the interactive checkbox. It never clears
+# on its own; one click on it does, a few seconds later.
+CLICK_AFTER_S = 3
+CLICK_AGAIN_S = 15
+MAX_CLICKS = 2
 RECYCLE_PAGES = 300
 RSS_LIMIT_BYTES = int(1.5 * 1024 * 1024 * 1024)
 
@@ -56,6 +61,14 @@ PROBE_JS = r"""() => {
     document.querySelector(".cf-turnstile") ||
     document.querySelector(".cf-challenge-running")
   );
+  // Current interstitial: localized title ("Один момент…"), hashed classes, enough
+  // text to look like a page. Only the challenge bootstrap gives it away.
+  const html = document.documentElement ? document.documentElement.innerHTML : "";
+  const interstitial = !!(
+    document.getElementById("challenge-error-text") ||
+    html.indexOf("_cf_chl_opt") !== -1 ||
+    html.indexOf("/challenge-platform/h/") !== -1 && html.indexOf("chl_page") !== -1
+  );
   let chars = 0;
   const root = document.body;
   if (root && typeof document.createTreeWalker === "function") {
@@ -73,11 +86,14 @@ PROBE_JS = r"""() => {
       node = walker.nextNode();
     }
   }
-  return { title, challenge, chars };
+  return { title, challenge, interstitial, chars };
 }"""
 
 CHALLENGE_SCRIPT = re.compile(r"challenges\.cloudflare\.com|/cdn-cgi/challenge-platform/|turnstile", re.I)
 HARD_BLOCK = re.compile(r"you have been blocked|error code:\s*10(?:20|15|06)", re.I)
+# The interstitial's bootstrap. A cleared page loads /cdn-cgi/challenge-platform/scripts/jsd/,
+# never window._cf_chl_opt or the chl_page orchestrator.
+INTERSTITIAL = re.compile(r"window\._cf_chl_opt|id=[\"']challenge-error-text[\"']|/challenge-platform/h/[a-z]/orchestrate/chl_page", re.I)
 
 
 def emit(obj):
@@ -135,6 +151,8 @@ def is_challenge(html, title="", mitigated=""):
         return True
     if re.search(r"Attention Required!\s*\|\s*Cloudflare", page_title, re.I):
         return True
+    if INTERSTITIAL.search(html):
+        return True
     if len(visible_text(html)) >= 80:
         return False
     if mitigated and re.search(r"challenge", mitigated, re.I):
@@ -166,6 +184,8 @@ def probe_waiting(probe, mitigated=""):
     if re.search(r"just a moment", title, re.I):
         return True
     if re.search(r"Attention Required!\s*\|\s*Cloudflare", title, re.I):
+        return True
+    if probe.get("interstitial"):
         return True
     try:
         chars = int(probe.get("chars") or 0)
@@ -449,6 +469,40 @@ def xhr_challenged(data):
     return is_challenge(html, "", mitigated)
 
 
+def turnstile_point(box):
+    """The checkbox sits at the left edge of the widget, vertically centred."""
+    if not isinstance(box, dict):
+        return None
+    try:
+        x, y, w, h = (float(box[k]) for k in ("x", "y", "width", "height"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w < 20 or h < 20:
+        return None
+    return (x + min(28.0, w / 2), y + h / 2)
+
+
+async def click_turnstile(page):
+    # The widget is a challenges.cloudflare.com iframe. Without disable_coop it
+    # is not reachable and a click on it does nothing.
+    for frame in list(page.frames):
+        try:
+            if "challenges.cloudflare.com" not in (frame.url or ""):
+                continue
+            element = await frame.frame_element()
+            point = turnstile_point(await element.bounding_box())
+            if not point:
+                continue
+            await page.mouse.click(point[0], point[1])
+            note_err("camoufox: clicked the Cloudflare checkbox")
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            continue
+    return False
+
+
 async def read_document(page, url, started):
     status = 0
     mitigated = ""
@@ -466,11 +520,20 @@ async def read_document(page, url, started):
         except Exception:
             final = ""
         return blank(started, str(error), final)
-    deadline = time.monotonic() + CHALLENGE_WAIT_S
+    opened_at = time.monotonic()
+    deadline = opened_at + CHALLENGE_WAIT_S
+    clicks = 0
+    clicked_at = 0.0
     while True:
         probe = await cheap_probe(page)
         if not probe_waiting(probe, mitigated) or time.monotonic() >= deadline:
             break
+        now = time.monotonic()
+        if probe.get("interstitial") and clicks < MAX_CLICKS and now - opened_at >= CLICK_AFTER_S \
+                and (not clicks or now - clicked_at >= CLICK_AGAIN_S):
+            if await click_turnstile(page):
+                clicks += 1
+                clicked_at = now
         try:
             await page.wait_for_timeout(CHALLENGE_POLL_MS)
         except asyncio.CancelledError:
@@ -901,6 +964,10 @@ async def main():
         "persistent_context": True,
         "user_data_dir": profile,
         "firefox_user_prefs": FIREFOX_PREFS,
+        # Lets a click reach the cross-origin Turnstile iframe. i_know_what_im_doing
+        # only silences Camoufox's warning about that flag.
+        "disable_coop": True,
+        "i_know_what_im_doing": True,
     }
     if proxy:
         options["proxy"] = proxy
