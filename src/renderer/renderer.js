@@ -20,6 +20,8 @@ const state = {
   leads: new Map()
 };
 
+const ripple = new window.Ripple($("ripple"), { state: "done", size: 88 });
+
 function setStatus(status) {
   const activePhase = ["starting", "download", "running", "challenge", "blocked", "cooldown", "stopping"].includes(status.phase);
   const finished = status.running === false || status.phase === "idle";
@@ -30,6 +32,8 @@ function setStatus(status) {
   $("m-source").textContent = status.source || "—";
   ui.statusLine.textContent = status.message || "";
   ui.statusLine.className = status.phase || "";
+  ripple.set({ state: state.running ? "searching" : "done" });
+  ripple.root.setAttribute("aria-label", state.running ? "Поиск" : "Готово");
   ui.start.textContent = state.running ? "Стоп" : "Начать поиск";
   ui.start.classList.toggle("stop", state.running);
   ui.start.disabled = !state.running && !state.country;

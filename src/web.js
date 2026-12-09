@@ -14,6 +14,7 @@ const ROOT = path.join(__dirname, "renderer");
 const FILES = {
   "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
   "/renderer.js": { file: "renderer.js", type: "text/javascript; charset=utf-8" },
+  "/ripple-engine.js": { file: "ripple-engine.js", type: "text/javascript; charset=utf-8" },
   "/web-shim.js": { file: "web-shim.js", type: "text/javascript; charset=utf-8" }
 };
 
