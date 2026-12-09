@@ -179,3 +179,65 @@ test("the client pairs responses by id and restarts when the proxy changes", asy
     await client.close();
   }
 });
+
+test("after Cloudflare passes, documents are fetched inside the page and a challenge falls back to navigation", () => {
+  const py = spawnSync("python3", ["-c", `
+import asyncio, sys
+sys.path.insert(0, sys.argv[1])
+import camoufox_server as s
+
+class Response:
+    status = 200
+    headers = {}
+
+class Page:
+    def __init__(self, url, replies):
+        self.url = url
+        self.replies = list(replies)
+        self.gotos = []
+        self.fetches = []
+    async def evaluate(self, js, arg=None):
+        if js == s.XHR_JS:
+            self.fetches.append(arg)
+            return self.replies.pop(0)
+        return {"title": "Profile", "challenge": False, "chars": 200}
+    async def goto(self, url, **kwargs):
+        self.gotos.append(url)
+        self.url = url
+        return Response()
+    async def content(self):
+        return "<html>navigated</html>"
+    async def title(self):
+        return "Profile"
+    async def wait_for_timeout(self, ms):
+        pass
+    async def wait_for_function(self, js, timeout=0):
+        pass
+
+profile = s.ORIGIN + "/members/alice"
+page = Page(s.ORIGIN + "/contests", [{"status": 200, "text": "<html>alice</html>", "mitigated": "", "url": profile}])
+out = asyncio.run(s.fetch_document(page, profile, 0))
+assert out["status"] == 200 and out["html"] == "<html>alice</html>" and not out["challenge"], out
+assert page.gotos == [] and page.fetches == [[profile, False]], (page.gotos, page.fetches)
+
+page = Page(s.ORIGIN + "/contests", [{"status": 403, "text": "<title>Just a moment...</title>", "mitigated": "challenge"}])
+out = asyncio.run(s.fetch_document(page, profile, 0))
+assert page.gotos == [profile] and out["html"] == "<html>navigated</html>", (page.gotos, out)
+
+page = Page("about:blank", [])
+asyncio.run(s.fetch_document(page, profile, 0))
+assert page.gotos == [profile] and page.fetches == []
+page = Page(profile, [])
+asyncio.run(s.fetch_document(page, s.ORIGIN + "/contests", 0))
+assert page.gotos == [s.ORIGIN + "/contests"] and page.fetches == []
+
+assert s.needs_navigation({"status": 0, "text": "", "error": "NetworkError"}) is True
+assert s.needs_navigation({"status": 403, "text": "x" * 200, "mitigated": ""}) is True
+assert s.needs_navigation({"status": 403, "text": "Sorry, you have been blocked", "mitigated": ""}) is False
+assert s.needs_navigation({"status": 404, "text": "not found", "mitigated": ""}) is False
+assert s.needs_navigation({"status": 200, "text": "<html>" + "trader " * 20 + "</html>", "mitigated": ""}) is False
+print("ok")
+`, path.join(__dirname, "..", "sidecar")], { encoding: "utf8" });
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal(py.stdout.trim(), "ok");
+});

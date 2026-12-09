@@ -410,20 +410,17 @@ async def wait_for_contest_links(page):
         return
 
 
-XHR_JS = """async (url) => {
+XHR_JS = """async ([url, xhr]) => {
   try {
-    const res = await fetch(url, {
-      credentials: "include",
-      redirect: "follow",
-      headers: {
-        "X-Requested-With": "XMLHttpRequest",
-        "Accept": "text/html, */*; q=0.8"
-      }
-    });
+    const headers = xhr
+      ? { "X-Requested-With": "XMLHttpRequest", "Accept": "text/html, */*; q=0.8" }
+      : { "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+    const res = await fetch(url, { credentials: "include", redirect: "follow", headers });
     return {
       status: res.status,
       text: await res.text(),
-      mitigated: res.headers.get("cf-mitigated") || ""
+      mitigated: res.headers.get("cf-mitigated") || "",
+      url: res.url || ""
     };
   } catch (error) {
     return { status: 0, text: "", mitigated: "", error: String(error && error.message || error) };
@@ -511,9 +508,9 @@ async def read_document(page, url, started):
     }
 
 
-async def read_xhr(page, url):
+async def read_xhr(page, url, xhr=True):
     try:
-        data = await page.evaluate(XHR_JS, url)
+        data = await page.evaluate(XHR_JS, [url, xhr])
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -552,6 +549,42 @@ async def fetch_xhr(page, url, started):
     }
 
 
+def needs_navigation(data):
+    """An in-page fetch that Cloudflare stopped. Navigation can solve that; a hard block it cannot."""
+    if not isinstance(data, dict) or data.get("error"):
+        return True
+    try:
+        status = int(data.get("status") or 0)
+    except (TypeError, ValueError):
+        status = 0
+    if status == 0:
+        return True
+    if HARD_BLOCK.search(str(data.get("text") or "")):
+        return False
+    return status in (403, 503) or xhr_challenged(data)
+
+
+async def fetch_document(page, url, started):
+    """After the page has passed Cloudflare, read same-site pages with fetch() inside it.
+
+    Same cookies, TLS, IP and proxy as a navigation, without rendering. A
+    challenged fetch falls back to a navigation that solves it. The contests
+    index paints its links with JS, so it is always navigated.
+    """
+    if contest_index(url) or not url.startswith(ORIGIN + "/") or not on_myfxbook(page):
+        return await read_document(page, url, started)
+    data = await read_xhr(page, url, False)
+    if needs_navigation(data):
+        return await read_document(page, url, started)
+    return {
+        "status": int(data.get("status") or 0),
+        "html": str(data.get("text") or ""),
+        "finalUrl": str(data.get("url") or url),
+        "ms": elapsed(started),
+        "challenge": False,
+    }
+
+
 async def fetch_page(pool, url, xhr=False):
     started = time.monotonic()
     await pool.ensure()
@@ -559,7 +592,7 @@ async def fetch_page(pool, url, xhr=False):
     try:
         if xhr:
             return await fetch_xhr(page, url, started)
-        return await read_document(page, url, started)
+        return await fetch_document(page, url, started)
     finally:
         await pool.release(page)
 
