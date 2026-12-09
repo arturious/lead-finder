@@ -102,7 +102,7 @@ test("the web server asks for a password, hides the proxy secret, and streams a 
     assert.match(cookie, /^lf=/);
 
     const home = await request(port, "GET", "/", { cookie });
-    assert.match(home.body.toString("utf8"), /Начать поиск/);
+    assert.match(home.body.toString("utf8"), /Click to start search/);
     assert.match(home.body.toString("utf8"), /web-shim\.js/);
 
     const boot = await request(port, "GET", "/api/bootstrap", { cookie });
