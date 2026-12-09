@@ -32,6 +32,36 @@ npm run setup:camoufox
 
 На macOS данные приложения: `~/Library/Application Support/Lead Finder/`.
 
+## Сайт
+
+Тот же интерфейс открывается в браузере. Поиск идёт на сервере через тот же Camoufox, окно Electron не используется. Проверка обновлений в этом режиме скрыта. Один пароль, без регистрации:
+
+```bash
+LF_PASSWORD='длинный-пароль' LF_DATA=./data npm run web
+```
+
+Страница: `http://127.0.0.1:8080`. Лиды, курсоры и прокси пишутся в `LF_DATA/lead-finder.json` (по умолчанию `./data`). Пароль прокси клиенту не отдаётся: в поле остаётся только `socks5://host:port`.
+
+Для Oracle Cloud Always Free (Ampere, Ubuntu, linux/arm64) в каталоге репозитория:
+
+```bash
+# .env рядом с docker-compose.yml
+# LF_PASSWORD=длинный-пароль
+docker compose up -d --build
+```
+
+Образ собирается как `linux/arm64`. Внутри него `camoufox fetch` скачивает браузер под архитектуру сборки. У Camoufox 0.5.9 закреплён браузер `camoufox-158.0.1-beta.41-lin.arm64.zip`, так что на Ampere скачивается arm64-сборка. Порт контейнера `8080`. Каталог данных — том `lead-data`.
+
+Наружу порт лучше не открывать. Перед приложением поставьте Caddy, а в `.env` добавьте `LF_COOKIE_SECURE=1`, чтобы cookie сессии ставилась только по HTTPS:
+
+```
+example.com {
+  reverse_proxy 127.0.0.1:8080
+}
+```
+
+Переменные: `LF_PASSWORD` (обязательна), `PORT` (8080), `LF_DATA` (`/data` в контейнере), `LF_COOKIE_SECURE` (`1` за HTTPS).
+
 ## Сборка
 
 Неподписанные DMG и zip с `Lead Finder.app` для arm64. На Mac сначала соберите сайдкар, затем образ. Подпись не ставится (`identity: null`), аккаунт разработчика не нужен.

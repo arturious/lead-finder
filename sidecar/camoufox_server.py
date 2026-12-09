@@ -22,6 +22,11 @@ MAX_PAGES = 2
 CHALLENGE_WAIT_S = 45
 GOTO_TIMEOUT_MS = 45000
 CHALLENGE_POLL_MS = 1000
+# Myfxbook's managed challenge is now the interactive checkbox. It never clears
+# on its own; one click on it does, a few seconds later.
+CLICK_AFTER_S = 3
+CLICK_AGAIN_S = 15
+MAX_CLICKS = 2
 RECYCLE_PAGES = 300
 RSS_LIMIT_BYTES = int(1.5 * 1024 * 1024 * 1024)
 
@@ -37,6 +42,15 @@ FIREFOX_PREFS = {
     "browser.cache.memory.capacity": 65536,
     "media.autoplay.default": 5,
     "media.autoplay.enabled": False,
+    # A brand-new profile otherwise sits on Firefox's first-run page and the
+    # launch never reports ready. The desktop profile has already passed this.
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.aboutwelcome.enabled": False,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.startup.firstrunSkipsHomepage": True,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "startup.homepage_welcome_url": "",
+    "startup.homepage_welcome_url.additional": "",
 }
 
 PROBE_JS = r"""() => {
@@ -46,6 +60,14 @@ PROBE_JS = r"""() => {
     document.getElementById("challenge-running") ||
     document.querySelector(".cf-turnstile") ||
     document.querySelector(".cf-challenge-running")
+  );
+  // Current interstitial: localized title ("Один момент…"), hashed classes, enough
+  // text to look like a page. Only the challenge bootstrap gives it away.
+  const html = document.documentElement ? document.documentElement.innerHTML : "";
+  const interstitial = !!(
+    document.getElementById("challenge-error-text") ||
+    html.indexOf("_cf_chl_opt") !== -1 ||
+    html.indexOf("/challenge-platform/h/") !== -1 && html.indexOf("chl_page") !== -1
   );
   let chars = 0;
   const root = document.body;
@@ -64,11 +86,14 @@ PROBE_JS = r"""() => {
       node = walker.nextNode();
     }
   }
-  return { title, challenge, chars };
+  return { title, challenge, interstitial, chars };
 }"""
 
 CHALLENGE_SCRIPT = re.compile(r"challenges\.cloudflare\.com|/cdn-cgi/challenge-platform/|turnstile", re.I)
 HARD_BLOCK = re.compile(r"you have been blocked|error code:\s*10(?:20|15|06)", re.I)
+# The interstitial's bootstrap. A cleared page loads /cdn-cgi/challenge-platform/scripts/jsd/,
+# never window._cf_chl_opt or the chl_page orchestrator.
+INTERSTITIAL = re.compile(r"window\._cf_chl_opt|id=[\"']challenge-error-text[\"']|/challenge-platform/h/[a-z]/orchestrate/chl_page", re.I)
 
 
 def emit(obj):
@@ -76,8 +101,12 @@ def emit(obj):
     sys.stdout.flush()
 
 
+def scrub(message):
+    return re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^@\s/]+@", r"\1", str(message or ""))
+
+
 def fail_ready(message):
-    emit({"ready": False, "error": message})
+    emit({"ready": False, "error": scrub(message)})
     raise SystemExit(1)
 
 
@@ -122,6 +151,8 @@ def is_challenge(html, title="", mitigated=""):
         return True
     if re.search(r"Attention Required!\s*\|\s*Cloudflare", page_title, re.I):
         return True
+    if INTERSTITIAL.search(html):
+        return True
     if len(visible_text(html)) >= 80:
         return False
     if mitigated and re.search(r"challenge", mitigated, re.I):
@@ -153,6 +184,8 @@ def probe_waiting(probe, mitigated=""):
     if re.search(r"just a moment", title, re.I):
         return True
     if re.search(r"Attention Required!\s*\|\s*Cloudflare", title, re.I):
+        return True
+    if probe.get("interstitial"):
         return True
     try:
         chars = int(probe.get("chars") or 0)
@@ -397,20 +430,17 @@ async def wait_for_contest_links(page):
         return
 
 
-XHR_JS = """async (url) => {
+XHR_JS = """async ([url, xhr]) => {
   try {
-    const res = await fetch(url, {
-      credentials: "include",
-      redirect: "follow",
-      headers: {
-        "X-Requested-With": "XMLHttpRequest",
-        "Accept": "text/html, */*; q=0.8"
-      }
-    });
+    const headers = xhr
+      ? { "X-Requested-With": "XMLHttpRequest", "Accept": "text/html, */*; q=0.8" }
+      : { "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+    const res = await fetch(url, { credentials: "include", redirect: "follow", headers });
     return {
       status: res.status,
       text: await res.text(),
-      mitigated: res.headers.get("cf-mitigated") || ""
+      mitigated: res.headers.get("cf-mitigated") || "",
+      url: res.url || ""
     };
   } catch (error) {
     return { status: 0, text: "", mitigated: "", error: String(error && error.message || error) };
@@ -439,6 +469,40 @@ def xhr_challenged(data):
     return is_challenge(html, "", mitigated)
 
 
+def turnstile_point(box):
+    """The checkbox sits at the left edge of the widget, vertically centred."""
+    if not isinstance(box, dict):
+        return None
+    try:
+        x, y, w, h = (float(box[k]) for k in ("x", "y", "width", "height"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w < 20 or h < 20:
+        return None
+    return (x + min(28.0, w / 2), y + h / 2)
+
+
+async def click_turnstile(page):
+    # The widget is a challenges.cloudflare.com iframe. Without disable_coop it
+    # is not reachable and a click on it does nothing.
+    for frame in list(page.frames):
+        try:
+            if "challenges.cloudflare.com" not in (frame.url or ""):
+                continue
+            element = await frame.frame_element()
+            point = turnstile_point(await element.bounding_box())
+            if not point:
+                continue
+            await page.mouse.click(point[0], point[1])
+            note_err("camoufox: clicked the Cloudflare checkbox")
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            continue
+    return False
+
+
 async def read_document(page, url, started):
     status = 0
     mitigated = ""
@@ -456,11 +520,20 @@ async def read_document(page, url, started):
         except Exception:
             final = ""
         return blank(started, str(error), final)
-    deadline = time.monotonic() + CHALLENGE_WAIT_S
+    opened_at = time.monotonic()
+    deadline = opened_at + CHALLENGE_WAIT_S
+    clicks = 0
+    clicked_at = 0.0
     while True:
         probe = await cheap_probe(page)
         if not probe_waiting(probe, mitigated) or time.monotonic() >= deadline:
             break
+        now = time.monotonic()
+        if probe.get("interstitial") and clicks < MAX_CLICKS and now - opened_at >= CLICK_AFTER_S \
+                and (not clicks or now - clicked_at >= CLICK_AGAIN_S):
+            if await click_turnstile(page):
+                clicks += 1
+                clicked_at = now
         try:
             await page.wait_for_timeout(CHALLENGE_POLL_MS)
         except asyncio.CancelledError:
@@ -498,9 +571,9 @@ async def read_document(page, url, started):
     }
 
 
-async def read_xhr(page, url):
+async def read_xhr(page, url, xhr=True):
     try:
-        data = await page.evaluate(XHR_JS, url)
+        data = await page.evaluate(XHR_JS, [url, xhr])
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -539,6 +612,42 @@ async def fetch_xhr(page, url, started):
     }
 
 
+def needs_navigation(data):
+    """An in-page fetch that Cloudflare stopped. Navigation can solve that; a hard block it cannot."""
+    if not isinstance(data, dict) or data.get("error"):
+        return True
+    try:
+        status = int(data.get("status") or 0)
+    except (TypeError, ValueError):
+        status = 0
+    if status == 0:
+        return True
+    if HARD_BLOCK.search(str(data.get("text") or "")):
+        return False
+    return status in (403, 503) or xhr_challenged(data)
+
+
+async def fetch_document(page, url, started):
+    """After the page has passed Cloudflare, read same-site pages with fetch() inside it.
+
+    Same cookies, TLS, IP and proxy as a navigation, without rendering. A
+    challenged fetch falls back to a navigation that solves it. The contests
+    index paints its links with JS, so it is always navigated.
+    """
+    if contest_index(url) or not url.startswith(ORIGIN + "/") or not on_myfxbook(page):
+        return await read_document(page, url, started)
+    data = await read_xhr(page, url, False)
+    if needs_navigation(data):
+        return await read_document(page, url, started)
+    return {
+        "status": int(data.get("status") or 0),
+        "html": str(data.get("text") or ""),
+        "finalUrl": str(data.get("url") or url),
+        "ms": elapsed(started),
+        "challenge": False,
+    }
+
+
 async def fetch_page(pool, url, xhr=False):
     started = time.monotonic()
     await pool.ensure()
@@ -546,7 +655,7 @@ async def fetch_page(pool, url, xhr=False):
     try:
         if xhr:
             return await fetch_xhr(page, url, started)
-        return await read_document(page, url, started)
+        return await fetch_document(page, url, started)
     finally:
         await pool.release(page)
 
@@ -610,6 +719,36 @@ def note_err(line):
         pass
 
 
+async def launch_context(options):
+    """Open the browser. A stuck geoip lookup or a hung Firefox must not sit forever.
+
+    The proxy's exit IP can take the whole public-ip budget before Firefox even
+    starts. If that lookup fails, launch again with the same proxy and no geoip
+    so the search still runs. A launch that never returns is killed outright:
+    the lookup runs in a worker thread, and SystemExit would wait for it.
+    """
+    try:
+        return await asyncio.wait_for(open_context(options), timeout=150)
+    except asyncio.TimeoutError:
+        note_err("camoufox: launch timed out")
+        emit({"ready": False, "error": "Camoufox не открылся"})
+        os._exit(1)
+    except Exception as error:
+        if not (options.get("geoip") and options.get("proxy")):
+            fail_ready(error)
+        note_err(f"camoufox: geoip lookup failed: {scrub(error)}")
+        rest = dict(options)
+        rest.pop("geoip", None)
+        try:
+            return await asyncio.wait_for(open_context(rest), timeout=150)
+        except asyncio.TimeoutError:
+            note_err("camoufox: launch timed out")
+            emit({"ready": False, "error": "Camoufox не открылся"})
+            os._exit(1)
+        except Exception as second:
+            fail_ready(second)
+
+
 async def serve(options):
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
@@ -622,10 +761,7 @@ async def serve(options):
     import threading
     threading.Thread(target=read_stdin, daemon=True).start()
 
-    try:
-        cm, pool = await open_context(options)
-    except Exception as error:
-        fail_ready(str(error))
+    cm, pool = await launch_context(options)
     state = {
         "cm": cm,
         "pool": pool,
@@ -828,6 +964,10 @@ async def main():
         "persistent_context": True,
         "user_data_dir": profile,
         "firefox_user_prefs": FIREFOX_PREFS,
+        # Lets a click reach the cross-origin Turnstile iframe. i_know_what_im_doing
+        # only silences Camoufox's warning about that flag.
+        "disable_coop": True,
+        "i_know_what_im_doing": True,
     }
     if proxy:
         options["proxy"] = proxy

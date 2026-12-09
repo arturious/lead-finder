@@ -4,9 +4,8 @@ const ui = {
   site: $("site"),
   countryInput: $("country-input"),
   countryList: $("country-list"),
-  start: $("start"),
+  ripple: $("ripple"),
   rows: $("rows"),
-  empty: $("empty"),
   statusLine: $("status-line"),
   proxyInput: $("proxy-input"),
   proxyNote: $("proxy-note"),
@@ -20,23 +19,34 @@ const state = {
   leads: new Map()
 };
 
+const ripple = new window.Ripple(ui.ripple, { state: "done", size: 264 });
+
 function setStatus(status) {
   const activePhase = ["starting", "download", "running", "challenge", "blocked", "cooldown", "stopping"].includes(status.phase);
   const finished = status.running === false || status.phase === "idle";
   state.running = finished ? false : Boolean(status.running) || activePhase;
-  $("m-requests").textContent = String(status.requests || 0);
-  $("m-profiles").textContent = String(status.profiles || 0);
-  $("m-leads").textContent = String(state.running ? (status.leads || 0) : state.leads.size);
-  $("m-source").textContent = status.source || "—";
   ui.statusLine.textContent = status.message || "";
   ui.statusLine.className = status.phase || "";
-  ui.start.textContent = state.running ? "Стоп" : "Начать поиск";
-  ui.start.classList.toggle("stop", state.running);
-  ui.start.disabled = !state.running && !state.country;
   ui.site.disabled = state.running;
   ui.countryInput.disabled = state.running;
   ui.experience.disabled = state.running;
+  syncRipple();
   syncActionButtons();
+}
+
+function syncRipple() {
+  const hint = state.running ? "Click to stop" : "Click to start search";
+  ripple.set({ state: state.running ? "searching" : "done" });
+  ui.ripple.disabled = !state.running && !state.country;
+  ui.ripple.setAttribute("aria-label", hint);
+  $("ripple-hint").textContent = hint;
+  for (const toggle of document.querySelectorAll(".picker-toggle")) {
+    toggle.disabled = toggle.parentElement.querySelector("select").disabled;
+  }
+}
+
+function syncResults() {
+  document.querySelector(".stage").classList.toggle("has-results", state.leads.size > 0);
 }
 
 function syncActionButtons() {
@@ -89,7 +99,7 @@ function upsertRow(lead) {
   const prev = ui.rows.querySelector(`tr[data-user="${CSS.escape(key)}"]`);
   if (prev) prev.replaceWith(next);
   else ui.rows.prepend(next);
-  ui.empty.hidden = state.leads.size > 0;
+  syncResults();
   syncActionButtons();
 }
 
@@ -97,8 +107,7 @@ function replaceLeads(leads) {
   state.leads = new Map();
   ui.rows.replaceChildren();
   for (const lead of leads || []) upsertRow(lead);
-  ui.empty.hidden = state.leads.size > 0;
-  if (!state.running) $("m-leads").textContent = String(state.leads.size);
+  syncResults();
   syncActionButtons();
 }
 
@@ -142,7 +151,7 @@ function chooseCountry(name) {
   state.country = name;
   ui.countryInput.value = name;
   ui.countryList.hidden = true;
-  ui.start.disabled = state.running || !name;
+  syncRipple();
   window.leadfinder.leadsFor(name).then(replaceLeads).catch(() => {});
 }
 
@@ -172,6 +181,64 @@ ui.countryInput.addEventListener("keydown", (event) => {
   }
 });
 
+// custom dark listboxes for the hidden <select>s (Сайт, Стаж)
+for (const picker of document.querySelectorAll(".picker")) {
+  const select = picker.querySelector("select");
+  const toggle = picker.querySelector(".picker-toggle");
+  const menu = picker.querySelector(".picker-menu");
+  const label = picker.parentElement.querySelector("span").textContent;
+  toggle.setAttribute("aria-label", label);
+
+  function close() {
+    menu.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+  }
+
+  function build() {
+    toggle.querySelector("span").textContent = select.selectedOptions[0] ? select.selectedOptions[0].textContent : "";
+    menu.replaceChildren();
+    for (const option of select.options) {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "option");
+      button.textContent = option.textContent;
+      button.classList.toggle("active", option.value === select.value);
+      button.setAttribute("aria-selected", option.value === select.value ? "true" : "false");
+      button.addEventListener("click", () => {
+        close();
+        toggle.focus();
+        if (select.value === option.value) return;
+        select.value = option.value;
+        select.dispatchEvent(new Event("change"));
+        build();
+      });
+      li.appendChild(button);
+      menu.appendChild(li);
+    }
+  }
+
+  toggle.addEventListener("click", () => {
+    const open = menu.hidden;
+    closePickers();
+    if (!open) return;
+    build();
+    menu.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+  });
+  toggle.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+  select.addEventListener("change", build);
+  new MutationObserver(build).observe(select, { childList: true });
+  build();
+}
+
+function closePickers() {
+  for (const menu of document.querySelectorAll(".picker-menu")) menu.hidden = true;
+  for (const toggle of document.querySelectorAll(".picker-toggle")) toggle.setAttribute("aria-expanded", "false");
+}
+
 const settingsPanel = $("settings-panel");
 const settingsToggle = $("settings-toggle");
 
@@ -191,10 +258,11 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest("#country-combo")) ui.countryList.hidden = true;
   if (!event.target.closest("#settings")) setSettingsOpen(false);
+  if (!event.target.closest(".picker")) closePickers();
 });
 
-ui.start.addEventListener("click", async () => {
-  ui.start.disabled = true;
+ui.ripple.addEventListener("click", async () => {
+  ui.ripple.disabled = true;
   try {
     if (state.running) setStatus(await window.leadfinder.stop());
     else {
@@ -209,7 +277,7 @@ ui.start.addEventListener("click", async () => {
     ui.statusLine.textContent = error && error.message ? error.message : "Не удалось запустить поиск";
     ui.statusLine.className = "error";
   } finally {
-    ui.start.disabled = !state.running && !state.country;
+    ui.ripple.disabled = !state.running && !state.country;
   }
 });
 
@@ -341,10 +409,12 @@ window.leadfinder.bootstrap().then((data) => {
   }
   replaceLeads(data.leads || []);
   if (data.minExperience) ui.experience.value = data.minExperience;
-  if (data.proxy) ui.proxyInput.value = data.proxy;
-  $("app-version").textContent = data.version ? `Версия ${data.version}` : "";
+  if (data.web) {
+    if (data.proxySet) ui.proxyInput.placeholder = data.proxyHint || "прокси сохранён на сервере";
+  } else if (data.proxy) ui.proxyInput.value = data.proxy;
+  $("app-version").textContent = data.web || !data.version ? "" : `Версия ${data.version}`;
   setStatus(data.status || {});
-  checkUpdates();
+  if (!data.web) checkUpdates();
 }).catch((error) => {
   ui.statusLine.textContent = error && error.message ? error.message : "Окно не связалось с приложением";
   ui.statusLine.className = "error";
